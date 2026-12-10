@@ -509,8 +509,12 @@ WEBMAIL_PROVIDERS = {
         ],
         "compose_shortcut": "c",
         "to_selectors": [
+            ".to-field input[data-testid*='participant-input' i]",
+            "[data-testid='composer-participants'] input[data-testid*='participant-input' i]",
+            "input[data-testid$='participant-input']",
             "input[data-testid*='recipient-input']",
             "input[placeholder*='To' i]",
+            "input[placeholder*='Recipients' i]",
             "input[data-testid*='to' i]",
             "div[data-testid*='to' i] input",
             "input[aria-label*='To' i]",
@@ -518,18 +522,26 @@ WEBMAIL_PROVIDERS = {
             "input[role='combobox']"
         ],
         "subject_selectors": [
-            "input[data-testid*='subject-input']",
+            "input[data-testid='subject-input']",
+            "input[data-testid*='subject-input' i]",
             "input[placeholder*='Subject' i]",
             "input[name='subject']",
             "input[aria-label*='Subject' i]"
         ],
         "body_selectors": [
+            "#composer-editor-area .fr-element[contenteditable='true']",
+            ".composer-editor .fr-element[contenteditable='true']",
+            "div[data-testid='composer-editor'][contenteditable='true']",
+            "div.fr-element.fr-view[contenteditable='true']",
             "div[contenteditable='true'][data-testid*='editor' i]",
             "div[contenteditable='true'][aria-label*='Message' i]",
             "div[contenteditable='true'][role='textbox']",
             "div[contenteditable='true']"
         ],
         "send_selectors": [
+            "[data-testid='send-action-btn']",
+            "button[data-testid='send-action-btn']",
+            "button.btn-send",
             "button[data-testid*='send' i]",
             "button:has-text('Send')",
             "button[aria-label*='Send' i]",
@@ -2222,11 +2234,14 @@ class ModernDarkZohoAutomationApp:
         def is_composer_open(p):
             for test_sel in [
                 "input[placeholder*='Subject' i]",
-                "input[data-testid*='subject-input']",
+                "input[data-testid*='subject-input' i]",
+                "#composer-editor-area",
+                "[data-testid='composer-editor']",
                 "#compose-subject",
                 "#mailSubject",
                 "input[placeholder*='To' i]",
                 "input[data-testid*='recipient-input']",
+                "input[data-testid$='participant-input']",
                 "#_to"
             ]:
                 try:
@@ -2275,23 +2290,41 @@ class ModernDarkZohoAutomationApp:
 
         # 2. Locate and fill 'To' recipient field
         self.log(f"[{provider_name}] Entering recipient: {to_email}")
+        if provider_name == "BigRock Titan Email":
+            try:
+                collapsed_to = page.query_selector("[data-testid='collapsed-contact-container'], .collapsed-composer-participants")
+                if collapsed_to and collapsed_to.is_visible():
+                    collapsed_to.click()
+                    time.sleep(0.3)
+            except Exception:
+                pass
+
+        def _commit_recipient(inp_el):
+            inp_el.click()
+            time.sleep(0.2)
+            inp_el.fill(to_email)
+            time.sleep(0.35)
+            page.keyboard.press("Enter")
+            time.sleep(0.2)
+            if provider_name == "BigRock Titan Email":
+                # Escape closes contact autocomplete popover without injecting stray punctuation
+                page.keyboard.press("Escape")
+                time.sleep(0.15)
+            else:
+                page.keyboard.press(",")
+                time.sleep(0.2)
+            page.keyboard.press("Tab")
+
         filled_to = False
         to_selectors = prov_info.get("to_selectors", [])
         for sel in to_selectors:
             try:
-                el = page.query_selector(sel)
-                if el and el.is_visible():
-                    el.click()
-                    time.sleep(0.2)
-                    el.fill(to_email)
-                    time.sleep(0.3)
-                    # Commit chip token for Zoho and Titan
-                    page.keyboard.press("Enter")
-                    time.sleep(0.2)
-                    page.keyboard.press(",")
-                    time.sleep(0.2)
-                    page.keyboard.press("Tab")
-                    filled_to = True
+                for el in page.query_selector_all(sel):
+                    if el and el.is_visible():
+                        _commit_recipient(el)
+                        filled_to = True
+                        break
+                if filled_to:
                     break
             except Exception:
                 pass
@@ -2302,14 +2335,9 @@ class ModernDarkZohoAutomationApp:
                 for inp in inputs:
                     ph = (inp.get_attribute("placeholder") or "").lower()
                     name_attr = (inp.get_attribute("name") or "").lower()
-                    if any(k in ph or k in name_attr for k in ["contact", "recipient", "to", "email"]) and inp.is_visible():
-                        inp.click()
-                        time.sleep(0.2)
-                        inp.fill(to_email)
-                        time.sleep(0.3)
-                        page.keyboard.press("Enter")
-                        page.keyboard.press(",")
-                        page.keyboard.press("Tab")
+                    testid_attr = (inp.get_attribute("data-testid") or "").lower()
+                    if any(k in ph or k in name_attr or k in testid_attr for k in ["contact", "recipient", "participant", "to", "email"]) and inp.is_visible():
+                        _commit_recipient(inp)
                         filled_to = True
                         break
             except Exception:
@@ -2326,12 +2354,14 @@ class ModernDarkZohoAutomationApp:
         subj_selectors = prov_info.get("subject_selectors", [])
         for sel in subj_selectors:
             try:
-                el = page.query_selector(sel)
-                if el and el.is_visible():
-                    el.click()
-                    time.sleep(0.2)
-                    el.fill(subject)
-                    filled_subj = True
+                for el in page.query_selector_all(sel):
+                    if el and el.is_visible():
+                        el.click()
+                        time.sleep(0.2)
+                        el.fill(subject)
+                        filled_subj = True
+                        break
+                if filled_subj:
                     break
             except Exception:
                 pass
@@ -2357,119 +2387,184 @@ class ModernDarkZohoAutomationApp:
         self.log(f"[{provider_name}] Inserting formatted body (Times New Roman with bold brackets)...")
         filled_body = False
 
-        # A. Try rich injection inside iframe first (Zoho editor or Roundcube TinyMCE)
-        for frame in page.frames:
+        def _focus_and_clear_editable(elem):
+            """Focuses a contenteditable element safely and clears placeholder/signature content."""
             try:
-                body_elem = frame.query_selector("body[contenteditable='true'], body#tinymce, body")
-                if body_elem and body_elem.is_visible():
-                    body_elem.click()
-                    time.sleep(0.2)
-                    frame.keyboard.press("Control+A")
-                    frame.keyboard.press("Backspace")
-                    time.sleep(0.1)
+                elem.scroll_into_view_if_needed()
+            except Exception:
+                pass
+            clicked_ok = False
+            for click_kwargs in ({"position": {"x": 24, "y": 24}}, {"force": True}):
+                try:
+                    elem.click(timeout=5000, **click_kwargs)
+                    clicked_ok = True
+                    break
+                except Exception:
+                    pass
+            if not clicked_ok:
+                try:
+                    elem.evaluate("e => { e.focus(); }")
+                except Exception:
+                    pass
+            time.sleep(0.15)
+            # Only run keyboard SelectAll+Backspace if this element (or descendant) actually holds focus
+            has_focus = False
+            try:
+                has_focus = elem.evaluate(
+                    "e => document.activeElement === e || e.contains(document.activeElement)"
+                )
+            except Exception:
+                pass
+            if has_focus:
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                time.sleep(0.1)
 
-                    inserted = frame.evaluate(
-                        """(html) => {
-                            try {
-                                document.body.focus();
-                                let ok = document.execCommand('insertHTML', false, html);
-                                if (!ok || !document.body.innerHTML.trim() || document.body.innerText.trim().length === 0) {
-                                    document.body.innerHTML = html;
-                                }
+        def _inject_rich_html_into_element(elem, html_str, plain_str):
+            """Inserts rich HTML into a specific editable element using Clipboard paste, execCommand/DOM, and typing fallback."""
+            _focus_and_clear_editable(elem)
 
-                                document.execCommand('selectAll', false, null);
-                                document.execCommand('fontName', false, 'Times New Roman');
-                                document.execCommand('fontSize', false, '3');
-                                document.execCommand('justifyLeft', false, null);
-
-                                const sel = window.getSelection();
-                                if (sel) sel.removeAllRanges();
-
-                                document.body.style.setProperty('text-align', 'left', 'important');
-                                document.body.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
-                                document.body.style.setProperty('font-size', '16px', 'important');
-                                document.body.style.setProperty('color', '#000000', 'important');
-                                document.body.style.setProperty('line-height', '1.6', 'important');
-
-                                document.body.querySelectorAll('*').forEach(node => {
-                                    node.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
-                                    node.setAttribute('align', 'left');
-                                    node.style.setProperty('text-align', 'left', 'important');
-                                });
-
-                                document.body.dispatchEvent(new Event('input', { bubbles: true }));
-                                document.body.dispatchEvent(new Event('change', { bubbles: true }));
-                                return true;
-                            } catch (e) {
-                                document.body.innerHTML = html;
-                                return true;
-                            }
-                        }""",
-                        body_html
+            # Strategy 1: Native clipboard paste (works seamlessly with Froala on BigRock Titan, Zoho, etc.)
+            try:
+                elem.evaluate(
+                    """async (e, [html, txt]) => {
+                        e.focus();
+                        const range = document.createRange();
+                        range.selectNodeContents(e);
+                        const sel = window.getSelection();
+                        if (sel) {
+                            sel.removeAllRanges();
+                            sel.addRange(range);
+                        }
+                        if (navigator.clipboard && window.ClipboardItem) {
+                            const blob = new Blob([html], { type: 'text/html' });
+                            const textBlob = new Blob([txt], { type: 'text/plain' });
+                            await navigator.clipboard.write([
+                                new ClipboardItem({ 'text/html': blob, 'text/plain': textBlob })
+                            ]);
+                        }
+                    }""",
+                    [html_str, plain_str]
+                )
+                page.keyboard.press("Control+v")
+                time.sleep(0.4)
+                txt_len = elem.evaluate("e => (e.innerText || e.textContent || '').trim().length")
+                if txt_len > 0:
+                    elem.evaluate(
+                        """e => {
+                            e.style.setProperty('text-align', 'left', 'important');
+                            e.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
+                            e.style.setProperty('font-size', '16px', 'important');
+                            e.style.setProperty('color', '#000000', 'important');
+                            e.style.setProperty('line-height', '1.6', 'important');
+                            e.querySelectorAll('*').forEach(node => {
+                                node.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
+                                node.setAttribute('align', 'left');
+                                node.style.setProperty('text-align', 'left', 'important');
+                            });
+                            const wrap = e.closest('.fr-wrapper');
+                            if (wrap) wrap.classList.remove('show-placeholder');
+                            e.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+                            e.dispatchEvent(new Event('change', { bubbles: true }));
+                        }"""
                     )
-                    if inserted:
-                        filled_body = True
-                        break
+                    return True
             except Exception:
                 pass
 
-        # B. Try contenteditable divs (Zoho, Titan, or Roundcube div)
+            # Strategy 2: Direct execCommand('insertHTML') / innerHTML with Froala & React input events
+            try:
+                txt_len = elem.evaluate(
+                    """(e, html) => {
+                        try {
+                            e.focus();
+                            const range = document.createRange();
+                            range.selectNodeContents(e);
+                            const sel = window.getSelection();
+                            if (sel) {
+                                sel.removeAllRanges();
+                                sel.addRange(range);
+                            }
+                            let ok = document.execCommand('insertHTML', false, html);
+                            if (!ok || !e.innerHTML.trim() || (e.innerText || '').trim().length === 0) {
+                                e.innerHTML = html;
+                            }
+                            if (sel) sel.removeAllRanges();
+
+                            e.style.setProperty('text-align', 'left', 'important');
+                            e.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
+                            e.style.setProperty('font-size', '16px', 'important');
+                            e.style.setProperty('color', '#000000', 'important');
+                            e.style.setProperty('line-height', '1.6', 'important');
+
+                            e.querySelectorAll('*').forEach(node => {
+                                node.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
+                                node.setAttribute('align', 'left');
+                                node.style.setProperty('text-align', 'left', 'important');
+                            });
+
+                            const wrap = e.closest('.fr-wrapper');
+                            if (wrap) wrap.classList.remove('show-placeholder');
+
+                            e.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+                            e.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ' ' }));
+                            e.dispatchEvent(new Event('change', { bubbles: true }));
+                            return (e.innerText || e.textContent || '').trim().length;
+                        } catch (err) {
+                            e.innerHTML = html;
+                            e.dispatchEvent(new Event('input', { bubbles: true }));
+                            return (e.innerText || e.textContent || '').trim().length;
+                        }
+                    }""",
+                    html_str
+                )
+                if txt_len and txt_len > 0:
+                    return True
+            except Exception:
+                pass
+
+            # Strategy 3: Plain-text keyboard fallback if HTML injection was blocked
+            try:
+                _focus_and_clear_editable(elem)
+                page.keyboard.insert_text(plain_str)
+                time.sleep(0.3)
+                txt_len = elem.evaluate("e => (e.innerText || e.textContent || '').trim().length")
+                if txt_len and txt_len > 0:
+                    return True
+            except Exception:
+                pass
+
+            return False
+
+        # A. Try rich injection inside child iframes ONLY (e.g., Zoho iframe or Roundcube TinyMCE)
+        for frame in page.frames:
+            if frame == page.main_frame:
+                continue
+            try:
+                body_elem = frame.query_selector("body[contenteditable='true'], body#tinymce, [contenteditable='true']")
+                if body_elem and body_elem.is_visible():
+                    box = body_elem.bounding_box()
+                    if box and box.get("width", 0) > 20 and box.get("height", 0) > 20:
+                        if _inject_rich_html_into_element(body_elem, body_html, body_text):
+                            filled_body = True
+                            break
+            except Exception:
+                pass
+
+        # B. Try contenteditable divs (BigRock Titan Froala, Zoho, or Roundcube div)
         if not filled_body:
             body_selectors = prov_info.get("body_selectors", [])
             for sel in body_selectors:
                 try:
-                    el = page.query_selector(sel)
-                    if el and el.is_visible():
-                        el.click()
-                        time.sleep(0.2)
-                        page.keyboard.press("Control+A")
-                        page.keyboard.press("Backspace")
-                        time.sleep(0.1)
-
-                        inserted = page.evaluate(
-                            """([selector, html]) => {
-                                const e = document.querySelector(selector);
-                                if (!e) return false;
-                                try {
-                                    e.focus();
-                                    let ok = document.execCommand('insertHTML', false, html);
-                                    if (!ok || !e.innerHTML.trim() || e.innerText.trim().length === 0) {
-                                        e.innerHTML = html;
-                                    }
-
-                                    document.execCommand('selectAll', false, null);
-                                    document.execCommand('fontName', false, 'Times New Roman');
-                                    document.execCommand('fontSize', false, '3');
-                                    document.execCommand('justifyLeft', false, null);
-
-                                    const sel = window.getSelection();
-                                    if (sel) sel.removeAllRanges();
-
-                                    e.style.setProperty('text-align', 'left', 'important');
-                                    e.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
-                                    e.style.setProperty('font-size', '16px', 'important');
-                                    e.style.setProperty('color', '#000000', 'important');
-                                    e.style.setProperty('line-height', '1.6', 'important');
-
-                                    e.querySelectorAll('*').forEach(node => {
-                                        node.style.setProperty('font-family', "'Times New Roman', Times, Georgia, serif", 'important');
-                                        node.setAttribute('align', 'left');
-                                        node.style.setProperty('text-align', 'left', 'important');
-                                    });
-
-                                    e.dispatchEvent(new Event('input', { bubbles: true }));
-                                    e.dispatchEvent(new Event('change', { bubbles: true }));
-                                    return true;
-                                } catch (err) {
-                                    e.innerHTML = html;
-                                    return true;
-                                }
-                            }""",
-                            [sel, body_html]
-                        )
-                        if inserted:
-                            filled_body = True
-                            break
+                    for el in page.query_selector_all(sel):
+                        if el and el.is_visible():
+                            box = el.bounding_box()
+                            if box and box.get("width", 0) > 20 and box.get("height", 0) > 15:
+                                if _inject_rich_html_into_element(el, body_html, body_text):
+                                    filled_body = True
+                                    break
+                    if filled_body:
+                        break
                 except Exception:
                     pass
 
@@ -2477,38 +2572,52 @@ class ModernDarkZohoAutomationApp:
         if not filled_body:
             for ta_sel in ["#composebody", "textarea[name='_message']", "textarea"]:
                 try:
-                    ta = page.query_selector(ta_sel)
-                    if ta and ta.is_visible():
-                        ta.click()
-                        ta.fill(body_text)
-                        filled_body = True
+                    for ta in page.query_selector_all(ta_sel):
+                        if ta and ta.is_visible():
+                            ta.click()
+                            ta.fill(body_text)
+                            filled_body = True
+                            break
+                    if filled_body:
                         break
                 except Exception:
                     pass
 
-        # D. Clipboard fallback
+        # D. Final focused-editor clipboard + keyboard fallback
         if not filled_body:
             try:
-                page.keyboard.press("Tab")
-                time.sleep(0.3)
-                page.keyboard.press("Control+A")
-                page.keyboard.press("Backspace")
                 page.evaluate(
-                    """(html) => {
-                        const blob = new Blob([html], { type: 'text/html' });
-                        const textBlob = new Blob([html.replace(/<[^>]+>/g, '')], { type: 'text/plain' });
-                        navigator.clipboard.write([
-                            new ClipboardItem({ 'text/html': blob, 'text/plain': textBlob })
-                        ]).catch(() => {});
+                    """async ([html, txt]) => {
+                        if (navigator.clipboard && window.ClipboardItem) {
+                            const blob = new Blob([html], { type: 'text/html' });
+                            const textBlob = new Blob([txt], { type: 'text/plain' });
+                            await navigator.clipboard.write([
+                                new ClipboardItem({ 'text/html': blob, 'text/plain': textBlob })
+                            ]);
+                        }
                     }""",
-                    body_html
+                    [body_html, body_text]
                 )
-                time.sleep(0.3)
-                page.keyboard.press("Control+v")
-                time.sleep(0.5)
-                filled_body = True
+                for fallback_sel in ["#composer-editor-area .fr-element", "[data-testid='composer-editor']", "[contenteditable='true']"]:
+                    el = page.query_selector(fallback_sel)
+                    if el and el.is_visible():
+                        el.click(force=True)
+                        time.sleep(0.2)
+                        page.keyboard.press("Control+v")
+                        time.sleep(0.4)
+                        if el.evaluate("e => (e.innerText || e.textContent || '').trim().length") > 0:
+                            filled_body = True
+                            break
+                        page.keyboard.insert_text(body_text)
+                        time.sleep(0.3)
+                        if el.evaluate("e => (e.innerText || e.textContent || '').trim().length") > 0:
+                            filled_body = True
+                            break
             except Exception:
                 pass
+
+        if not filled_body:
+            raise Exception(f"[{provider_name}] Could not insert message template body into the compose editor.")
 
         time.sleep(1.0)
 
